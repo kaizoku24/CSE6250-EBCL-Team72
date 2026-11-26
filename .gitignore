@@ -221,3 +221,43 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# Restricted healthcare data
+data/
+raw_data/
+processed_data/
+healthcare-data/
+mimiciv/
+*.csv.gz
+*.parquet
+*.duckdb
+*.csv
+*.h5
+*.pkl
+*.npy
+*.npz
+
+# Model checkpoints
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+
+# Training logs
+wandb/
+lightning_logs/
+runs/
+
+# Local configuration
+.env
+config.local.yaml
+
+# Python environments and cache
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+
+# Local editor settings
+.vscode/

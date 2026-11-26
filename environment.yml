@@ -1,0 +1,19 @@
+name: ebcl
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - numpy
+      - pandas
+      - scipy
+      - scikit-learn
+      - matplotlib
+      - duckdb
+      - pyarrow
+      - pyyaml
+      - pytest
+      - tqdm
