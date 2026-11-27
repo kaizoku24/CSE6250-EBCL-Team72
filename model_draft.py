@@ -8,8 +8,8 @@ class EBCL(BaseModel):
     def __init__(
         self,
         dataset,
-        n_variable=3275,
-        n_cat_value=7761,
+        n_variable=370,
+        n_cat_value=1,
         embed_size=32,
         seq_len=512,
         dim_feedforward=128,
