@@ -166,7 +166,7 @@ class EBCL(BaseModel):
         ).reshape(-1, 1)
 
         # Reuse PyHealth's loss function
-        loss = self.get_loss_function()(logits, y_true)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, y_true)
 
         return {
             "loss": loss,
