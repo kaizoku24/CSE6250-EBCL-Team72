@@ -25,6 +25,7 @@ class EBCL(BaseModel):
         self.pre_projection = nn.Linear(embed_size, projection_dim)
         self.post_projection = nn.Linear(embed_size, projection_dim)
         self.t = nn.Linear(1, 1)
+        self.dropout = dropout
 
         # 1. Observation embedding layers
         self.date_embedder = nn.Linear(1, embed_size)
@@ -56,7 +57,7 @@ class EBCL(BaseModel):
         self.attention = nn.Linear(embed_size, 1)
 
         # 4. Binary LOS classification
-        self.classifier = nn.Linear(embed_size, 1)
+        self.classifier = nn.Linear(projection_dim, 1)
 
     def get_embedding(self, batch, categorical):
 
@@ -169,13 +170,19 @@ class EBCL(BaseModel):
 
         patient_embedding = self.encode(kwargs["pre"])
 
-        # Binary classification
-        logits = self.classifier(patient_embedding)
 
-        y_true = torch.as_tensor(
-            kwargs["label"],
-            dtype=torch.float32,
-            device=logits.device,
+
+
+    # Project pretrained representation
+        pre_embeds = F.relu(self.pre_projection(patient_embedding))
+
+        pre_embeds = F.dropout(pre_embeds,p=self.dropout,training=self.training
+)
+
+        # Binary classification
+        logits = self.classifier(pre_embeds)     
+        
+        y_true = torch.as_tensor(kwargs["label"],dtype=torch.float32,device=logits.device,
         ).reshape(-1, 1)
 
         # Reuse PyHealth's loss function
@@ -240,9 +247,9 @@ class EBCL(BaseModel):
         
         return {
     "loss": loss,
-    # "pre_normalized": pre_normalized,
-    # "post_normalized": post_normalized,
-    # "logits": logits,
+    "pre_normalized": pre_normalized,
+    "post_normalized": post_normalized,
+    "logits": logits,
     "similarity": similarity   
 }
 
