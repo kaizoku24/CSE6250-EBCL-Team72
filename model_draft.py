@@ -1,5 +1,6 @@
 import torch
 from torch import nn
+import torch.nn.functional as F
 from pyhealth.models import BaseModel
 
 
@@ -13,6 +14,7 @@ class EBCL(BaseModel):
         embed_size=32,
         seq_len=512,
         dim_feedforward=128,
+        projection_dim=32,
         nhead=4,
         num_layers=2,
         dropout=0.5,
@@ -20,6 +22,9 @@ class EBCL(BaseModel):
         super().__init__(dataset=dataset)
 
         self.seq_len = seq_len
+        self.pre_projection = nn.Linear(embed_size, projection_dim)
+        self.post_projection = nn.Linear(embed_size, projection_dim)
+        self.t = nn.Linear(1, 1)
 
         # 1. Observation embedding layers
         self.date_embedder = nn.Linear(1, embed_size)
@@ -87,6 +92,8 @@ class EBCL(BaseModel):
         return embedding
 
     def embed(self, batch):
+        if len(batch) == 0:
+            raise ValueError("Observation batch cannot be empty")
 
         sequences = []
 
@@ -129,10 +136,6 @@ class EBCL(BaseModel):
 
         return src, padding_mask
 
-    # def forward(self, **kwargs):
-
-    #     # Only observations before the index event
-    #     src, padding_mask = self.embed(kwargs["pre"])
     def encode(self, batch):
 
     # Embed observations
@@ -167,9 +170,6 @@ class EBCL(BaseModel):
         patient_embedding = self.encode(kwargs["pre"])
 
         # Binary classification
-        logits = self.classifier(patient_embedding)    
-
-        # Binary classification
         logits = self.classifier(patient_embedding)
 
         y_true = torch.as_tensor(
@@ -187,3 +187,63 @@ class EBCL(BaseModel):
             "y_true": y_true,
             "logit": logits,
         }
+
+
+
+    def pretrain_forward(self, pre, post, patient_id=None):
+
+        if len(pre) == 0 or len(post) == 0:
+            raise ValueError("Pre and post batches cannot be empty")
+
+        if len(pre) != len(post):
+            raise ValueError("Pre and post batch sizes must match")
+
+        if patient_id is not None:
+            if len(patient_id) != len(pre):
+                raise ValueError("Expected one patient ID per event")
+       
+       
+        pre_encoded = self.encode(pre)
+        post_encoded = self.encode(post)
+
+        pre_projected = self.pre_projection(pre_encoded)
+        post_projected = self.post_projection(post_encoded)
+
+        pre_normalized = F.normalize(pre_projected, p=2, dim=1)
+        post_normalized = F.normalize(post_projected, p=2, dim=1)
+        
+        similarity = post_normalized @ pre_normalized.T
+
+        logits = similarity * torch.exp(self.t.weight)
+
+        #Optional same-patient masking
+
+        if patient_id is not None:
+            same_patient = torch.tensor(
+            [[a == b for b in patient_id] for a in patient_id],
+            dtype=torch.bool, device=logits.device)
+
+            diagonal = torch.eye(logits.shape[0], dtype=torch.bool,
+            device=logits.device)
+
+            mask = same_patient & ~diagonal
+
+            logits = logits.masked_fill(mask, float("-inf"))
+
+
+        labels = torch.arange(logits.shape[0], device=logits.device)
+
+        loss_post = F.cross_entropy(logits, labels)
+        loss_pre = F.cross_entropy(logits.T, labels)
+
+        loss = (loss_pre + loss_post) / 2
+        
+        return {
+    "loss": loss,
+    # "pre_normalized": pre_normalized,
+    # "post_normalized": post_normalized,
+    # "logits": logits,
+    "similarity": similarity   
+}
+
+
