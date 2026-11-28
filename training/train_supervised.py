@@ -38,6 +38,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--evaluate-test", action="store_true")
+    parser.add_argument("--resume", action="store_true")
 
     return parser.parse_args()
 
@@ -230,6 +231,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     checkpoint_path = output_dir / "best_model.pt"
+    latest_checkpoint_path = output_dir / "latest_model.pt"
     history_path = output_dir / "training_history.csv"
 
     time_scale = calculate_time_scale()
@@ -274,10 +276,131 @@ def main():
     epochs_without_improvement = 0
 
     history = []
+    start_epoch = 1
+
+    # RESUME TRAINING
+
+    if args.resume:
+
+        # Prefer the latest checkpoint.
+        # Fall back to the best checkpoint for our initial run.
+
+        if latest_checkpoint_path.exists():
+            resume_path = latest_checkpoint_path
+
+        elif checkpoint_path.exists():
+            resume_path = checkpoint_path
+
+        else:
+            raise FileNotFoundError(
+                "No checkpoint available to resume training."
+            )
+
+        print("\nRESUMING TRAINING")
+        print("Loading checkpoint:", resume_path)
+
+        checkpoint = torch.load(
+            resume_path,
+            map_location="cpu",
+            weights_only=True
+        )
+
+        # Verify that important experimental settings match.
+
+        saved_config = checkpoint["config"]
+
+        for key in [
+            "batch_size",
+            "context_length",
+            "seed",
+            "lr"
+        ]:
+            if saved_config[key] != vars(args)[key]:
+                raise ValueError(
+                    f"Checkpoint configuration mismatch: {key}"
+                )
+
+        model.load_state_dict(
+            checkpoint["model_state_dict"]
+        )
+
+        optimizer.load_state_dict(
+            checkpoint["optimizer_state_dict"]
+        )
+
+        start_epoch = checkpoint["epoch"] + 1
+
+        if history_path.exists():
+
+            history_df = pd.read_csv(history_path)
+
+            history_df = history_df[
+                history_df["epoch"] < start_epoch
+            ]
+
+            history = history_df.to_dict("records")
+
+            if not history_df.empty:
+
+                best_row = history_df.loc[
+                    history_df["val_auroc"].idxmax()
+                ]
+
+                best_auroc = float(best_row["val_auroc"])
+                best_epoch = int(best_row["epoch"])
+
+                epochs_without_improvement = (
+                    checkpoint["epoch"] - best_epoch
+                )
+
+        if not history:
+            best_auroc = checkpoint.get(
+                "best_auroc",
+                checkpoint["validation_metrics"]["auroc"]
+            )
+
+            best_epoch = checkpoint.get(
+                "best_epoch",
+                checkpoint["epoch"]
+            )
+
+            epochs_without_improvement = (
+                checkpoint["epoch"] - best_epoch
+            )
+
+        # Restore random states when available.
+
+        if "torch_rng_state" in checkpoint:
+            torch.set_rng_state(
+                checkpoint["torch_rng_state"]
+            )
+
+        if "loader_rng_state" in checkpoint:
+            train_loader.generator.set_state(
+                checkpoint["loader_rng_state"]
+            )
+
+        print("Starting epoch:", start_epoch)
+        print("Previous best epoch:", best_epoch)
+        print(f"Previous best AUROC: {best_auroc:.4f}")
+        print("Previous epochs loaded:", len(history))
+
+    else:
+
+        if checkpoint_path.exists() or history_path.exists():
+            raise FileExistsError(
+                "Experiment already exists. "
+                "Use --resume or choose a different seed."
+            )
+
+    if start_epoch > args.epochs:
+        raise ValueError(
+            "Requested epochs have already been completed."
+        )
 
     training_start = time.perf_counter()
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
 
         epoch_start = time.perf_counter()
 
@@ -337,26 +460,17 @@ def main():
         print(f"Epoch time: {elapsed:.2f} minutes")
 
 
-        if val_metrics["auroc"] > best_auroc:
+    
+        # CHECKPOINTING
+
+        improved = val_metrics["auroc"] > best_auroc
+
+        if improved:
 
             best_auroc = val_metrics["auroc"]
             best_epoch = epoch
 
             epochs_without_improvement = 0
-
-            torch.save(
-                {
-                    "epoch": epoch,
-                    "model_state_dict": model.state_dict(),
-                    "optimizer_state_dict": optimizer.state_dict(),
-                    "validation_metrics": val_metrics,
-                    "time_scale": time_scale,
-                    "config": vars(args)
-                },
-                checkpoint_path
-            )
-
-            print("New best model saved.")
 
         else:
 
@@ -366,6 +480,38 @@ def main():
                 "Epochs without improvement:",
                 epochs_without_improvement
             )
+
+        checkpoint = {
+            "epoch": epoch,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "validation_metrics": val_metrics,
+            "best_auroc": best_auroc,
+            "best_epoch": best_epoch,
+            "epochs_without_improvement": epochs_without_improvement,
+            "time_scale": float(time_scale),
+            "config": vars(args),
+            "torch_rng_state": torch.get_rng_state(),
+            "loader_rng_state": train_loader.generator.get_state()
+        }
+
+        torch.save(
+            checkpoint,
+            latest_checkpoint_path
+        )
+
+        # Only replace the best checkpoint
+
+        if improved:
+
+            torch.save(
+                checkpoint,
+                checkpoint_path
+            )
+
+            print("New best model saved.")
+
+        print("Latest checkpoint saved.")
 
 
         if epochs_without_improvement >= args.patience:
