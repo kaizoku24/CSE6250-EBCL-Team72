@@ -129,10 +129,14 @@ class EBCL(BaseModel):
 
         return src, padding_mask
 
-    def forward(self, **kwargs):
+    # def forward(self, **kwargs):
 
-        # Only observations before the index event
-        src, padding_mask = self.embed(kwargs["pre"])
+    #     # Only observations before the index event
+    #     src, padding_mask = self.embed(kwargs["pre"])
+    def encode(self, batch):
+
+    # Embed observations
+        src, padding_mask = self.embed(batch)
 
         # Transformer encoding
         encoded = self.encoder(
@@ -155,6 +159,15 @@ class EBCL(BaseModel):
             encoded * weights.unsqueeze(-1),
             dim=1,
         )
+        
+        return patient_embedding
+    
+    def forward(self, **kwargs):
+
+        patient_embedding = self.encode(kwargs["pre"])
+
+        # Binary classification
+        logits = self.classifier(patient_embedding)    
 
         # Binary classification
         logits = self.classifier(patient_embedding)
