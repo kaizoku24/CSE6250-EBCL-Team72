@@ -10,6 +10,10 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from training.contrastive_metrics import (
+    calculate_contrastive_metrics
+)
+
 from datasets.ebcl_dataset import (
     EBCLDataset,
     calculate_time_scale,
@@ -135,17 +139,13 @@ def contrastive_forward(model, batch):
     """
     Adapter between our training pipeline and the
     EBCL model implementation.
-
-    This is the only function that should need
-    substantial modification if the final model
-    interface differs from our current assumptions.
     """
 
     output = model.pretrain_forward(
-        pre=batch["pre"],
-        post=batch["post"],
-        patient_ids=batch["patient_id"]
-    )
+    pre=batch["pre"],
+    post=batch["post"],
+    patient_id=batch["patient_id"]
+)
 
     if not isinstance(output, dict):
 
@@ -196,6 +196,12 @@ def run_epoch(
     processed_batches = 0
     skipped_batches = 0
 
+    metric_totals = {}
+    metric_weights = {}
+
+    total_valid_negatives = 0
+    total_masked_negatives = 0
+
     progress = tqdm(
         loader,
         desc=description,
@@ -208,7 +214,6 @@ def run_epoch(
 
             # Pretraining must not receive LOS labels
             if "label" in batch:
-
                 raise ValueError(
                     "Downstream labels found in pretraining batch."
                 )
@@ -216,59 +221,141 @@ def run_epoch(
             batch_size = len(batch["pre"])
 
             if batch_size < 2:
-
                 skipped_batches += 1
                 continue
 
-            # A batch containing only one patient has no valid negatives under patient masking
+            # Skip batches without valid negative pairs
             if len(set(batch["patient_id"])) < 2:
-
                 skipped_batches += 1
                 continue
 
             if training:
-
                 optimizer.zero_grad(set_to_none=True)
 
-            output = contrastive_forward(
-                model,
-                batch
-            )
+            output = contrastive_forward(model, batch)
 
             loss = output["loss"]
 
             if not torch.isfinite(loss):
-
                 raise RuntimeError(
                     "Non-finite contrastive loss encountered."
                 )
 
-            if training:
+            # Calculate contrastive metrics.
+            # Model returns POST x PRE.
+            # Metrics function expects PRE x POST.
+            metrics = calculate_contrastive_metrics(
+                similarity=output["similarity"].T,
+                patient_ids=batch["patient_id"]
+            )
 
+            # Actual multiplier applied to cosine similarities
+            logit_scale = (
+                model.t.weight.detach().exp().item()
+            )
+
+            if not np.isfinite(logit_scale) or logit_scale <= 0:
+                raise RuntimeError("Invalid logit scale.")
+
+            metrics["logit_scale"] = logit_scale
+            metrics["temperature"] = 1.0 / logit_scale
+
+            # Weight each metric by the appropriate denominator
+            weights = {
+                "pre_to_post_accuracy":
+                    metrics["valid_pre_anchors"],
+
+                "post_to_pre_accuracy":
+                    metrics["valid_post_anchors"],
+
+                "pre_to_post_mrr":
+                    metrics["valid_pre_anchors"],
+
+                "post_to_pre_mrr":
+                    metrics["valid_post_anchors"],
+
+                "positive_similarity":
+                    batch_size,
+
+                "negative_similarity":
+                    metrics["valid_negative_pairs"],
+
+                "logit_scale":
+                    batch_size,
+
+                "temperature":
+                    batch_size
+            }
+
+            for key, weight in weights.items():
+
+                metric_totals[key] = (
+                    metric_totals.get(key, 0.0)
+                    + metrics[key] * weight
+                )
+
+                metric_weights[key] = (
+                    metric_weights.get(key, 0)
+                    + weight
+                )
+
+            total_valid_negatives += (
+                metrics["valid_negative_pairs"]
+            )
+
+            total_masked_negatives += (
+                metrics["masked_negative_pairs"]
+            )
+
+            if training:
                 loss.backward()
                 optimizer.step()
 
             total_loss += loss.item() * batch_size
-
             total_events += batch_size
             processed_batches += 1
 
             progress.set_postfix(
-                loss=f"{total_loss / total_events:.4f}"
+                loss=f"{total_loss / total_events:.4f}",
+                retrieval=f"{metrics['retrieval_accuracy']:.3f}"
             )
 
     if total_events == 0:
-
         raise RuntimeError(
             "No valid contrastive batches were processed."
         )
 
-    return {
+    results = {
         "loss": total_loss / total_events,
         "events": total_events,
         "batches": processed_batches,
-        "skipped_batches": skipped_batches
+        "skipped_batches": skipped_batches,
+        "valid_negative_pairs": total_valid_negatives,
+        "masked_negative_pairs": total_masked_negatives
     }
+
+    for key in metric_totals:
+
+        results[key] = (
+            metric_totals[key] / metric_weights[key]
+        )
+
+    results["retrieval_accuracy"] = (
+        results["pre_to_post_accuracy"]
+        + results["post_to_pre_accuracy"]
+    ) / 2
+
+    results["mrr"] = (
+        results["pre_to_post_mrr"]
+        + results["post_to_pre_mrr"]
+    ) / 2
+
+    results["similarity_gap"] = (
+        results["positive_similarity"]
+        - results["negative_similarity"]
+    )
+
+    return results
 
 
 def save_checkpoint(
@@ -638,35 +725,22 @@ def main():
             epochs_without_improvement += 1
 
 
-        history.append({
-
+        row = {
             "epoch": epoch,
+            "epoch_minutes": elapsed_minutes
+        }
 
-            "train_loss": train_loss,
-
-            "val_loss": val_loss,
-
-            "train_events":
-                train_metrics["events"],
-
-            "val_events":
-                val_metrics["events"],
-
-            "train_batches":
-                train_metrics["batches"],
-
-            "val_batches":
-                val_metrics["batches"],
-
-            "train_skipped_batches":
-                train_metrics["skipped_batches"],
-
-            "val_skipped_batches":
-                val_metrics["skipped_batches"],
-
-            "epoch_minutes":
-                elapsed_minutes
+        row.update({
+            f"train_{key}": value
+            for key, value in train_metrics.items()
         })
+
+        row.update({
+            f"val_{key}": value
+            for key, value in val_metrics.items()
+        })
+
+        history.append(row)
 
         pd.DataFrame(history).to_csv(
             history_path,
@@ -706,9 +780,44 @@ def main():
 
         print(
             f"Epoch {epoch:02d}/{args.epochs} | "
-            f"Train loss: {train_loss:.6f} | "
-            f"Val loss: {val_loss:.6f} | "
             f"Time: {elapsed_minutes:.2f} min"
+        )
+
+        print(
+            f"Train loss: {train_loss:.6f} | "
+            f"Val loss: {val_loss:.6f}"
+        )
+
+        print(
+            f"Train retrieval: "
+            f"{train_metrics['retrieval_accuracy']:.4f} | "
+            f"Val retrieval: "
+            f"{val_metrics['retrieval_accuracy']:.4f}"
+        )
+
+        print(
+            f"Val PRE-to-POST: "
+            f"{val_metrics['pre_to_post_accuracy']:.4f} | "
+            f"Val POST-to-PRE: "
+            f"{val_metrics['post_to_pre_accuracy']:.4f}"
+        )
+
+        print(
+            f"Val MRR: {val_metrics['mrr']:.4f} | "
+            f"Similarity gap: "
+            f"{val_metrics['similarity_gap']:.4f}"
+        )
+
+        print(
+            f"Positive similarity: "
+            f"{val_metrics['positive_similarity']:.4f} | "
+            f"Negative similarity: "
+            f"{val_metrics['negative_similarity']:.4f}"
+        )
+
+        print(
+            f"Temperature: "
+            f"{val_metrics['temperature']:.6f}"
         )
 
         if improved:

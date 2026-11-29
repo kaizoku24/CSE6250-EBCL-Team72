@@ -95,10 +95,10 @@ def parse_args():
 # IDENTIFY ENCODER PARAMETERS
 
 ENCODER_PREFIXES = (
-    "date_embedding.",
-    "cont_embedding.",
-    "cat_embedding.",
-    "variable_embedding.",
+    "date_embedder.",
+    "cont_value_embedder.",
+    "cat_value_embedder.",
+    "variable_embedder.",
     "encoder.",
     "attention."
 )

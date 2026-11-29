@@ -50,7 +50,7 @@ PAPER_RESULTS = [
     {
         "model": "Paper: EBCL",
         "source": "Paper",
-        "pretrain_context": 512,
+        "pretrain_context": np.nan,
         "test_auroc": 0.8136,
         "test_auprc": 0.8096
     }
@@ -349,8 +349,9 @@ def collect_supervised_results(args):
         )
     )
 
-    # Use independently evaluated validation metrics
-    # when available.
+
+
+    # Use independently evaluated validation metrics when available
     for metric in [
         "auroc", "auprc", "accuracy", "loss"
     ]:
@@ -448,6 +449,22 @@ def collect_ebcl_results(tau, args):
                 "pretrain_minutes":
                     get_total_minutes(pretrain_history)
             })
+
+            for metric in [
+                "val_retrieval_accuracy",
+                "val_pre_to_post_accuracy",
+                "val_post_to_pre_accuracy",
+                "val_mrr",
+                "val_positive_similarity",
+                "val_negative_similarity",
+                "val_similarity_gap",
+                "val_temperature",
+                "val_logit_scale"
+            ]:
+                if metric in best_pretrain.index:
+                    row[f"pretrain_{metric}"] = float(
+                        best_pretrain[metric]
+                    )
 
     # --------------------------------------------------------
     # Supervised fine-tuning
@@ -1026,6 +1043,144 @@ def plot_pretraining_curves(histories, output_dir):
         "pretraining_curves.png"
     )
 
+def plot_contrastive_diagnostics(histories, output_dir):
+
+    if not histories:
+        return
+
+    metrics = [
+        (
+            "val_retrieval_accuracy",
+            "Retrieval Accuracy",
+            "Accuracy",
+            "contrastive_retrieval.png"
+        ),
+        (
+            "val_mrr",
+            "Mean Reciprocal Rank",
+            "MRR",
+            "contrastive_mrr.png"
+        ),
+        (
+            "val_similarity_gap",
+            "Positive-Negative Similarity Gap",
+            "Cosine similarity gap",
+            "contrastive_similarity_gap.png"
+        ),
+        (
+            "val_temperature",
+            "Learned Contrastive Temperature",
+            "Temperature",
+            "contrastive_temperature.png"
+        )
+    ]
+
+    for metric, title, ylabel, filename in metrics:
+
+        fig, ax = plt.subplots(figsize=(10, 6))
+
+        plotted = False
+
+        for tau, history in sorted(histories.items()):
+
+            if metric not in history.columns:
+                continue
+
+            ax.plot(
+                history["epoch"],
+                history[metric],
+                marker="o",
+                linewidth=2,
+                color=CONTEXT_COLORS[tau],
+                label=f"EBCL-{tau}"
+            )
+
+            plotted = True
+
+        if not plotted:
+            plt.close(fig)
+            continue
+
+        if metric == "val_retrieval_accuracy":
+
+            ax.axhline(
+                1 / 16,
+                linestyle="--",
+                color=COLORS["supervised"],
+                label="Random reference (1/16)"
+            )
+
+            ax.set_ylim(0, 1)
+
+            ax.yaxis.set_major_formatter(
+                PercentFormatter(xmax=1)
+            )
+
+        elif metric == "val_mrr":
+            ax.set_ylim(0, 1)
+
+        ax.set_xlabel("Pretraining epoch")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.legend()
+
+        save_figure(fig, output_dir, filename)
+
+    # Positive and negative similarities
+
+    fig, ax = plt.subplots(figsize=(11, 6))
+
+    plotted = False
+
+    for tau, history in sorted(histories.items()):
+
+        required = [
+            "val_positive_similarity",
+            "val_negative_similarity"
+        ]
+
+        if not set(required).issubset(history.columns):
+            continue
+
+        color = CONTEXT_COLORS[tau]
+
+        ax.plot(
+            history["epoch"],
+            history["val_positive_similarity"],
+            marker="o",
+            color=color,
+            linewidth=2,
+            label=f"EBCL-{tau}: Positive"
+        )
+
+        ax.plot(
+            history["epoch"],
+            history["val_negative_similarity"],
+            marker="s",
+            linestyle="--",
+            color=color,
+            linewidth=2,
+            label=f"EBCL-{tau}: Negative"
+        )
+
+        plotted = True
+
+    if plotted:
+
+        ax.set_xlabel("Pretraining epoch")
+        ax.set_ylabel("Mean cosine similarity")
+        ax.set_title("Positive vs Negative Pair Similarity")
+        ax.legend(ncol=2)
+
+        save_figure(
+            fig,
+            output_dir,
+            "contrastive_pair_similarity.png"
+        )
+
+    else:
+        plt.close(fig)
+
 
 # ============================================================
 # 13. SUPERVISED FINE-TUNING CURVES
@@ -1252,10 +1407,6 @@ def add_improvements(results):
     return results
 
 
-# ============================================================
-# 16. MAIN
-# ============================================================
-
 def main():
 
     args = parse_args()
@@ -1370,6 +1521,11 @@ def main():
     )
 
     plot_pretraining_curves(
+        pretrain_histories,
+        output_dir
+    )
+
+    plot_contrastive_diagnostics(
         pretrain_histories,
         output_dir
     )

@@ -57,20 +57,60 @@ def main():
     print("Context length:", config.context_length)
     print("Random seed:", config.seed)
 
-    print(
-        "Saved validation AUROC:",
-        checkpoint["validation_metrics"]["auroc"]
-    )
+    if "pretrain_config" in checkpoint:
 
-    # --------------------------------------------------------
-    # Restore model
-    # --------------------------------------------------------
+        saved_val_auc = checkpoint["best_val_auc"]
+
+        model_name = (
+            f"EBCL-"
+            f"{checkpoint['pretrain_config']['context_length']}"
+        )
+
+    else:
+
+        saved_val_auc = (
+            checkpoint["validation_metrics"]["auroc"]
+        )
+
+        model_name = "Supervised Transformer"
+
+    print("Model:", model_name)
+    print("Saved best validation AUROC:", saved_val_auc)
+
 
     model = create_model(config)
 
-    model.load_state_dict(
-        checkpoint["model_state_dict"]
+    incompatible = model.load_state_dict(
+    checkpoint["model_state_dict"],
+    strict=False
     )
+
+    allowed_missing = {
+        "pre_projection.weight",
+        "pre_projection.bias",
+        "post_projection.weight",
+        "post_projection.bias",
+        "t.weight",
+        "t.bias"
+    }
+
+    if "pretrain_config" in checkpoint:
+        allowed_missing = set()
+
+    unexpected_missing = (
+        set(incompatible.missing_keys) - allowed_missing
+    )
+
+    if unexpected_missing or incompatible.unexpected_keys:
+        raise RuntimeError(
+            f"Unexpected missing keys: {unexpected_missing}\n"
+            f"Unexpected checkpoint keys: "
+            f"{incompatible.unexpected_keys}"
+        )
+
+    print("Checkpoint compatibility verified.")
+    print("Missing contrastive parameters:",
+        incompatible.missing_keys)
 
     loader = create_loader(
         args.split,
@@ -96,7 +136,7 @@ def main():
         print(f"{name}: {value:.6f}")
 
     results = {
-        "model": "Supervised Transformer",
+        "model": model_name,
         "epoch": checkpoint["epoch"],
         "split": args.split,
         "context_length": config.context_length,
