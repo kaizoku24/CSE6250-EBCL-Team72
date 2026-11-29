@@ -261,3 +261,14 @@ __pycache__/
 
 # Local editor settings
 .vscode/
+
+# Approved aggregate experimental results
+!/results/model_comparison.csv
+!/results/context_availability.csv
+!/results/training_histories/supervised.csv
+!/results/training_histories/ebcl_32_pretraining.csv
+!/results/training_histories/ebcl_32_finetuning.csv
+!/results/training_histories/ebcl_128_pretraining.csv
+!/results/training_histories/ebcl_128_finetuning.csv
+!/results/training_histories/ebcl_512_pretraining.csv
+!/results/training_histories/ebcl_512_finetuning.csv
